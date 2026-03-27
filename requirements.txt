@@ -1,0 +1,7 @@
+curl_cffi
+supabase
+python-dotenv
+tqdm
+beautifulsoup4
+lxml
+colorama
