@@ -4,7 +4,6 @@ Embeddings are generated inline after each product batch is upserted.
 """
 
 import os
-import sys
 import time
 import random
 import signal
@@ -20,10 +19,11 @@ from dotenv import load_dotenv
 from supabase import create_client, Client
 from tqdm import tqdm
 
-# Allow importing from partpilot (sibling package)
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+load_dotenv()
+
 import asyncpg
-from partpilot.config import POSTGRES_DSN
+
+POSTGRES_DSN = os.environ["POSTGRES_DSN"]
 
 from scrapers.base import BaseScraper
 from scrapers.robu import RobuScraper
@@ -32,8 +32,6 @@ from scrapers.quartzcomponents import QuartzComponentsScraper
 from scrapers.evelta import EveltaScraper
 from scrapers.sunrom import SunromScraper
 from scrapers.electronicspices import ElectronicSpicesScraper
-
-load_dotenv()
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
@@ -61,7 +59,6 @@ _SENTINEL   = None
 _EMBED_SENTINEL = None
 
 def _build_embed_doc(row: dict) -> str:
-    """Mirror of partpilot/embeddings/generate.py _build_doc for plain dicts."""
     parts = [row.get("product_name") or ""]
     if row.get("brand"):
         parts.append(row["brand"])
@@ -69,6 +66,9 @@ def _build_embed_doc(row: dict) -> str:
         parts.extend(row["categories"])
     if row.get("description"):
         parts.append(row["description"])
+    attributes = (row.get("raw_data") or {}).get("attributes")
+    if attributes:
+        parts.extend(f"{k.rstrip(':')} {v}" for k, v in attributes.items())
     return " | ".join(p for p in parts if p)
 
 
@@ -78,7 +78,7 @@ async def _embed_loop(embed_q: queue.Queue):
     Drains embed_q of (db_id, doc_text) pairs, calls Gemini in batches,
     writes embeddings back via a direct asyncpg connection.
     """
-    from partpilot.gemini import embed_batch
+    from gemini import embed_batch
 
     BATCH = 50   # Gemini supports up to 100 per call; 50 keeps latency low
     conn  = None
@@ -278,7 +278,7 @@ def _product_writer(supabase: Client, source: str, in_q: queue.Queue,
                     variant_q: queue.Queue, product_counter: list,
                     hash_counter: list, url_hashes: dict,
                     changed_hashes: dict, hash_lock: threading.Lock,
-                    bar: tqdm, embed_q: queue.Queue):
+                    bar: tqdm):
     """
     Dedicated thread: reads (product_rows, variant_rows) from in_q,
     upserts products, resolves variant FK ids, forwards variants to variant_q.
@@ -301,12 +301,6 @@ def _product_writer(supabase: Client, source: str, in_q: queue.Queue,
         id_map = _upsert_products_returning_ids(supabase, product_rows)
         product_counter[0] += len(product_rows)
         bar.update(len(product_rows))
-
-        # Queue embeddings for new/changed rows
-        for row in product_rows:
-            db_id = id_map.get(row.get("source_id", ""))
-            if db_id:
-                embed_q.put((db_id, _build_embed_doc(row)))
 
         # Track changed hashes
         for row in product_rows:
@@ -342,16 +336,20 @@ def _product_writer(supabase: Client, source: str, in_q: queue.Queue,
 
 # ── Per-scraper runner ────────────────────────────────────────────────────────
 
-def _run_scraper(scraper: BaseScraper, supabase: Client):
-    last_run = _get_last_run(supabase, scraper.source)
-    full     = _is_full_scan(last_run)
-
-    if not full:
-        scraper.since      = last_run
-        scraper.url_hashes = _load_url_hashes(supabase, scraper.source)
-    else:
+def _run_scraper(scraper: BaseScraper, supabase: Client, force_full: bool = False):
+    if force_full:
+        full = True
         scraper.since      = None
         scraper.url_hashes = {}
+    else:
+        last_run = _get_last_run(supabase, scraper.source)
+        full     = _is_full_scan(last_run)
+        if not full:
+            scraper.since      = last_run
+            scraper.url_hashes = _load_url_hashes(supabase, scraper.source)
+        else:
+            scraper.since      = None
+            scraper.url_hashes = {}
 
     mode = "full" if full else f"incremental since {scraper.since.date()}"
     tqdm.write(f"[{scraper.source}] Starting ({mode})...")
@@ -365,7 +363,6 @@ def _run_scraper(scraper: BaseScraper, supabase: Client):
     # Queues and shared state
     product_q       = queue.Queue(maxsize=scraper.workers * 4)
     variant_q       = queue.Queue(maxsize=scraper.workers * 8)
-    embed_q         = queue.Queue(maxsize=500)
     product_counter = [0]
     variant_counter = [0]
     changed_hashes  = {}
@@ -374,7 +371,6 @@ def _run_scraper(scraper: BaseScraper, supabase: Client):
 
     bar = tqdm(total=total, desc=scraper.source, unit="product", dynamic_ncols=True)
 
-    embed_thread = _start_embed_thread(embed_q)
     vwriter = threading.Thread(
         target=_variant_writer, args=(supabase, variant_q, variant_counter), daemon=True
     )
@@ -382,7 +378,7 @@ def _run_scraper(scraper: BaseScraper, supabase: Client):
         target=_product_writer,
         args=(supabase, scraper.source, product_q, variant_q,
               product_counter, [0], scraper.url_hashes,
-              changed_hashes, hash_lock, bar, embed_q),
+              changed_hashes, hash_lock, bar),
         daemon=True,
     )
     vwriter.start()
@@ -419,9 +415,6 @@ def _run_scraper(scraper: BaseScraper, supabase: Client):
     pwriter.join()
     variant_q.put(_SENTINEL)
     vwriter.join()
-    # Signal embed worker and wait for all pending embeddings to flush
-    embed_q.put(_EMBED_SENTINEL)
-    embed_thread.join()
 
     if has_variants:
         tqdm.write(f"[{scraper.source}] Done — {product_counter[0]} products, {variant_counter[0]} variants stored.")
@@ -455,10 +448,15 @@ def _rescan_interval_seconds() -> float | None:
         return None
 
 
-def _run_all(supabase: Client):
-    """Run all scrapers in parallel, one thread per scraper."""
-    with ThreadPoolExecutor(max_workers=len(SCRAPERS), thread_name_prefix="scraper") as pool:
-        futures = {pool.submit(_run_scraper, s, supabase): s.source for s in SCRAPERS}
+def _run_all(supabase: Client, only: str | None = None, force_full: bool = False):
+    """Run scrapers in parallel. Pass only=<source> to run a single one."""
+    targets = [s for s in SCRAPERS if only is None or s.source == only]
+    if not targets:
+        available = ", ".join(s.source for s in SCRAPERS)
+        tqdm.write(f"Unknown source '{only}'. Available: {available}")
+        return
+    with ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="scraper") as pool:
+        futures = {pool.submit(_run_scraper, s, supabase, force_full): s.source for s in targets}
         for future in as_completed(futures):
             if _stop_event.is_set():
                 break
@@ -468,11 +466,23 @@ def _run_all(supabase: Client):
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description="PartKite scraper")
+    parser.add_argument(
+        "--only", metavar="SOURCE",
+        help=f"Run a single scraper. Options: {', '.join(s.source for s in SCRAPERS)}",
+    )
+    parser.add_argument(
+        "--full", action="store_true",
+        help="Force a full rescrape, ignoring incremental state.",
+    )
+    args = parser.parse_args()
+
     supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
     interval = _rescan_interval_seconds()
 
     while True:
-        _run_all(supabase)
+        _run_all(supabase, only=args.only, force_full=args.full)
 
         if _stop_event.is_set() or interval is None:
             break

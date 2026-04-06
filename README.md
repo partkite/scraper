@@ -1,12 +1,5 @@
 **Scraping makerbazar.in, robu.in, and evelta.com**
 
-- **Purpose**: Document safe, reliable steps to enumerate and fetch product data from MakerBazar (Shopify storefront), Robu.in (WooCommerce store), and Evelta.com (BigCommerce). Follow site robots, be polite, and prefer APIs/sitemaps over scraping pages when possible.
-
-**Common rules**
-- **Respect robots.txt**: Check the site root `/robots.txt` for Disallow/Crawl-delay and Sitemap entries.
-- **Rate limits & backoff**: Start conservatively (0.2–1 req/s), add jitter, obey `Retry-After`, and back off on 429/5xx.
-- **Ask for permission**: Consider asking site owners for a bulk export where appropriate.
-
 **MakerBazar (makerbazar.in)**
 - **Sitemap**: The store exposes product sitemaps (e.g. `https://makerbazar.in/sitemap_products_1.xml`). Use sitemap entries to enumerate product pages.
 - **Direct product JSON**: For a product URL `https://makerbazar.in/products/<handle>` you can fetch JSON at `https://makerbazar.in/products/<handle>.json`.

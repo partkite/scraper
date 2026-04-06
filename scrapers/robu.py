@@ -93,6 +93,18 @@ class RobuScraper(BaseScraper):
 
         categories = [c["name"] for c in product.get("categories", [])]
 
+        # Extract attributes: [{name, terms: [{name}]}] → {"Capacitance:": "100µF", ...}
+        attributes: dict[str, str] = {}
+        for attr in product.get("attributes", []):
+            attr_name = attr.get("name", "").strip()
+            terms = attr.get("terms", [])
+            if attr_name and terms:
+                attributes[attr_name] = ", ".join(t["name"] for t in terms if t.get("name"))
+
+        raw_data: dict = {}
+        if attributes:
+            raw_data["attributes"] = attributes
+
         return {
             "source":       self.source,
             "source_id":    str(product["id"]),
@@ -104,5 +116,5 @@ class RobuScraper(BaseScraper):
             "product_url":  product.get("permalink", ""),
             "categories":   categories,
             "is_in_stock":  product.get("is_in_stock", False),
-            "raw_data":     {},
+            "raw_data":     raw_data,
         }
