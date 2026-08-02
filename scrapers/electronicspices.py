@@ -136,6 +136,35 @@ class ElectronicSpicesScraper(BaseScraper):
         return rows, []
 
     @staticmethod
+    def _extract_specifications(soup: BeautifulSoup) -> dict:
+        """
+        Parse the 'Specifications:' bullet list.
+        HTML: <div class="mb-2"><strong>Specifications:</strong><ul><li>Key: Value</li>...</ul></div>
+        Returns a dict for structured items (Key: Value) and stores plain items under their text.
+        """
+        specs: dict = {}
+        for div in soup.find_all("div", class_="mb-2"):
+            strong = div.find("strong")
+            if not strong or "specification" not in strong.get_text(strip=True).lower():
+                continue
+            ul = div.find("ul")
+            if not ul:
+                break
+            for li in ul.find_all("li"):
+                text = li.get_text(separator=" ", strip=True)
+                text = re.sub(r"\s+", " ", text)
+                if ":" in text:
+                    key, _, val = text.partition(":")
+                    key = key.strip()
+                    val = val.strip()
+                    if key and val:
+                        specs[key] = val
+                elif text:
+                    specs[text] = "✓"
+            break
+        return specs
+
+    @staticmethod
     def _extract_pack_sizes(soup: BeautifulSoup) -> list[dict]:
         """
         'Available in Pack Of' buttons — each links to a separate product URL.
@@ -190,6 +219,11 @@ class ElectronicSpicesScraper(BaseScraper):
         pack_sizes = self._extract_pack_sizes(soup)
         if pack_sizes and rows:
             rows[0]["raw_data"]["pack_sizes"] = pack_sizes
+
+        # Inject specifications into raw_data (shared by both paths)
+        specifications = self._extract_specifications(soup)
+        if specifications and rows:
+            rows[0]["raw_data"]["specifications"] = specifications
 
         return rows
 

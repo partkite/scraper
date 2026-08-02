@@ -239,6 +239,21 @@ class EveltaScraper(BaseScraper):
         brand_el = soup.select_one("h2.productView-brand a span")
         brand = brand_el.get_text(strip=True) if brand_el else None
 
+        # ── Technical Specifications ──────────────────────────────────────────
+        specifications: dict = {}
+        for article in soup.select("article.productView-description"):
+            h2 = article.find("h2")
+            if h2 and h2.get_text(strip=True).lower() == "technical specifications":
+                for row in article.select("div.productView-table-row"):
+                    key_el = row.select_one("div.productView-table-header")
+                    val_el = row.select_one("div.productView-table-data")
+                    if key_el and val_el:
+                        key = key_el.get_text(strip=True).rstrip(":")
+                        val = val_el.get_text(strip=True)
+                        if key and val:
+                            specifications[key] = val
+                break
+
         # ── Description (the "Description" article, not "Technical Specs") ────
         description = ""
         for article in soup.select("article.productView-description"):
@@ -310,6 +325,8 @@ class EveltaScraper(BaseScraper):
             raw_data["mpn"] = mpn
         if price_tiers:
             raw_data["price_tiers"] = price_tiers
+        if specifications:
+            raw_data["specifications"] = specifications
 
         if source_id is None:
             raise ValueError(f"Could not find product_id on {product_url}")

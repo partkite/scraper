@@ -15,3 +15,14 @@ python -m embeddings.generate
 ```
 
 The second step is a no-op if everything was already embedded inline.
+
+## HNSW Index After Partial Runs
+
+If `generate.py` was run previously and the HNSW index already exists, the `CREATE INDEX IF NOT EXISTS` at the end of the script will be a no-op — meaning newly added embeddings won't be in the index. After the script finishes, run:
+
+```sql
+-- Non-blocking (safe while API is running)
+REINDEX INDEX CONCURRENTLY scraped_data_embedding_hnsw_idx;
+
+-- Or blocking (faster, use when API is down)
+REINDEX INDEX scraped_data_embedding_hnsw_idx;
